@@ -6,8 +6,8 @@
  */
 import { expect } from '@playwright/test';
 import { createRequire } from 'module';
-import { existsSync } from 'fs';
-import { join } from 'path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { dirname, join } from 'path';
 import { pathToFileURL } from 'url';
 // Resolve plugin directory from PLUGIN_DIR env var (set by playwright.config.mjs) or process.cwd()
 const pluginDir = process.env.PLUGIN_DIR || process.cwd();
@@ -27,6 +27,52 @@ const syncPluginHelpers = existsSync(join(pluginHelpersDir, 'index.js'))
 let pluginHelpersPromise = null;
 
 /**
+ * Copy the plugin helpers dir to a sibling dir and return the copy's index.mjs.
+ * Same depth as the original, so relative ('../x') and package imports resolve
+ * exactly as they do from the original. Files are only rewritten when changed.
+ *
+ * @returns {string}
+ */
+function createFreshPluginHelpersCopy() {
+  const copyDir = join(dirname(pluginHelpersDir), '.helpers-deactivation-esm');
+  mkdirSync(copyDir, { recursive: true });
+  for (const name of readdirSync(pluginHelpersDir)) {
+    const source = join(pluginHelpersDir, name);
+    if (!statSync(source).isFile()) {
+      continue;
+    }
+    const target = join(copyDir, name);
+    const content = readFileSync(source);
+    if (!existsSync(target) || !readFileSync(target).equals(content)) {
+      writeFileSync(target, content);
+    }
+  }
+  return join(copyDir, 'index.mjs');
+}
+
+/**
+ * Import the plugin's index.mjs helpers.
+ *
+ * Some plugins' global setup (e.g. wp-plugin-web) already loaded part of the
+ * helpers in Playwright's CommonJS form, and importing the same files as ES
+ * modules then fails ("./utils.mjs does not provide an export named 'default'").
+ * In that case import a copy at a path nothing has loaded yet. Same workaround
+ * as wp-module-onboarding's Playwright helpers.
+ */
+async function importPluginHelpers() {
+  try {
+    return await import(pathToFileURL(join(pluginHelpersDir, 'index.mjs')).href);
+  } catch (importError) {
+    try {
+      return await import(pathToFileURL(createFreshPluginHelpersCopy()).href);
+    } catch (copyError) {
+      copyError.message += `\n(direct import() also failed: ${importError.message})`;
+      throw copyError;
+    }
+  }
+}
+
+/**
  * @returns {Promise<{auth: object, wordpress: object, newfold: object, a11y: object, utils: object}>}
  */
 function loadPluginHelpers() {
@@ -34,7 +80,7 @@ function loadPluginHelpers() {
     return Promise.resolve(syncPluginHelpers);
   }
   if (!pluginHelpersPromise) {
-    pluginHelpersPromise = import(pathToFileURL(join(pluginHelpersDir, 'index.mjs')).href);
+    pluginHelpersPromise = importPluginHelpers();
   }
   return pluginHelpersPromise;
 }
