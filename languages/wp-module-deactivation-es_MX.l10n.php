@@ -5,7 +5,7 @@ return [
 	'language' => 'es_MX',
 	'project-id-version' => '',
 	'pot-creation-date' => '2024-12-12T07:59:34+00:00',
-	'po-revision-date' => '2026-09-28T17:28:15+00:00',
+	'po-revision-date' => '2026-12-02T21:02:09+00:00',
 	'x-generator' => 'WP-CLI 2.11.0',
 	'messages' => [
 		'Plugin Deactivation Survey' => 'Encuesta de desactivación del plugin',
