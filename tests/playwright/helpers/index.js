@@ -197,13 +197,46 @@ const activatePluginViaCLI = async (page, pluginId) => {
 };
 
 /**
+ * Turn off first-run welcome screens of companion plugins.
+ *
+ * The brand plugin's installer can add WPForms during the run. WPForms then shows its
+ * welcome/setup screen on the next wp-admin page load, which can be the plugins.php page
+ * these tests assert on. Uses WPForms' own opt-out option; a no-op if WPForms is absent.
+ */
+const disableCompanionWelcomeScreens = async () => {
+  await wpCli(
+    `eval 'update_option( "wpforms_activation_redirect", true ); delete_transient( "wpforms_activation_redirect" );' --skip-plugins --skip-themes`,
+    { failOnNonZeroExit: false }
+  );
+};
+
+/**
+ * Whether the plugin is active, read via WP-CLI (independent of what wp-admin renders).
+ *
+ * @param {string} pluginId - Plugin ID
+ * @returns {Promise<boolean>} True when the brand plugin is active
+ */
+const isPluginActiveViaCLI = async (pluginId) => {
+  const pluginSlug = await getResolvedPluginSlug(pluginId);
+  const raw = await wpCli(
+    'plugin list --status=active --field=name --skip-plugins --skip-themes',
+    { failOnNonZeroExit: true }
+  );
+  const active = typeof raw === 'string' ? raw.split(/\s+/) : [];
+  return active.includes(pluginSlug);
+};
+
+/**
  * Run a Skip/Submit action and wait until deactivation has finished.
  *
- * Skip/Submit set window.location.href to the deactivate URL. Waiting for the
- * modal to disappear is not enough — that passes as soon as the old document is
- * torn down. waitForURL(/plugins.php/) is also unsafe here because the page is
- * already on plugins.php, so the waiter can resolve before the redirect runs.
- * Wait for the Activate link instead (the post-deactivation plugins list).
+ * Skip/Submit set window.location.href to the deactivate URL, and WordPress redirects to
+ * plugins.php?deactivate=true once the plugin is deactivated. Wait for that URL (or for any
+ * other page, if a plugin redirected away). Waiting for the modal to disappear is not enough,
+ * and a plain waitForURL(/plugins.php/) would resolve right away because the test starts on
+ * plugins.php; the deactivate=true query cannot match the starting URL.
+ *
+ * Then check the plugins list. If another plugin's onboarding screen replaced it (seen in CI
+ * with the WPForms setup wizard), confirm the plugin state with WP-CLI instead.
  *
  * @param {import('@playwright/test').Page} page - Playwright page object
  * @param {string} pluginId - Plugin ID
@@ -211,7 +244,25 @@ const activatePluginViaCLI = async (page, pluginId) => {
  */
 const waitForDeactivationNavigation = async (page, pluginId, action) => {
   await action();
-  await verifyPluginDeactivated(page, pluginId);
+  await page.waitForURL(
+    (url) =>
+      url.searchParams.get('deactivate') === 'true' ||
+      !url.pathname.endsWith('/plugins.php'),
+    { timeout: 30000 }
+  );
+
+  const onPluginsList =
+    page.url().includes('/plugins.php') &&
+    (await page.locator('#the-list').isVisible().catch(() => false));
+  if (onPluginsList) {
+    await verifyPluginDeactivated(page, pluginId);
+    return;
+  }
+
+  fancyLog(
+    `Plugins list not shown after deactivation (at ${page.url()}); verifying via WP-CLI`
+  );
+  expect(await isPluginActiveViaCLI(pluginId)).toBe(false);
 };
 
 export {
@@ -232,6 +283,8 @@ export {
   activatePlugin,
   activatePluginViaCLI,
   resolvePluginSlug,
+  isPluginActiveViaCLI,
+  disableCompanionWelcomeScreens,
   waitForDeactivationNavigation,
   clearInstallerQueues,
 };

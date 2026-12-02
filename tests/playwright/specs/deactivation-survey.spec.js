@@ -6,6 +6,7 @@ import {
   activatePluginViaCLI,
   waitForDeactivationNavigation,
   clearInstallerQueues,
+  disableCompanionWelcomeScreens,
 } from '../helpers';
 
 // Use environment variable to resolve plugin helpers
@@ -24,6 +25,9 @@ test.describe('Plugin Deactivation Survey', () => {
     // Activating can re-seed the installer queue — clear again so a mid-suite
     // install cannot race the plugins screen during Skip/Submit.
     await clearInstallerQueues();
+    // A companion plugin added earlier in the run (e.g. WPForms) can take over the next
+    // wp-admin page with its welcome screen, hiding the plugins list.
+    await disableCompanionWelcomeScreens();
 
     // Navigate to plugins page
     await page.goto('/wp-admin/plugins.php');
