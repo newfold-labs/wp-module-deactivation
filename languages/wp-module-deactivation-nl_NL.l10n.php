@@ -5,7 +5,7 @@ return [
 	'language' => 'nl_NL',
 	'project-id-version' => 'newfold-labswp-module-staging',
 	'pot-creation-date' => '2024-12-12T19:31:01+00:00',
-	'po-revision-date' => '2026-12-02T22:06:53+00:00',
+	'po-revision-date' => '2026-12-04T19:29:11+00:00',
 	'x-generator' => 'WP-CLI 2.11.0',
 	'messages' => [
 		'Plugin Deactivation Survey' => 'Plugin deactivatie enquête',
