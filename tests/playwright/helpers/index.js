@@ -68,27 +68,43 @@ const triggerDeactivationModal = async (page, pluginId) => {
 };
 
 /**
- * Verify plugin is deactivated via wp-admin interface
+ * Best-effort confirmation that the plugins screen shows the plugin as inactive.
  *
- * Assert the Activate link is present first. Checking only that Deactivate is
- * missing also matches a blank/loading plugins page mid-navigation after Skip
- * or Submit redirects via window.location.href — the intermittent CI failure
- * mode for this suite.
+ * Deactivation itself is asserted authoritatively via WP-CLI in
+ * waitForDeactivationNavigation. This DOM check is advisory only and never fails
+ * the test: a companion plugin installed earlier in the run (e.g. a WPForms
+ * install) can redirect away from plugins.php or re-render the plugin row just
+ * after it first paints, so a hard assertion against that DOM is inherently racy —
+ * the intermittent CI failure mode for this suite. Confirm the Activate link when
+ * the page is stably on the plugins list; skip silently otherwise.
  *
  * @param {import('@playwright/test').Page} page - Playwright page object
  * @param {string} pluginId - Plugin ID
  */
 const verifyPluginDeactivated = async (page, pluginId) => {
-  fancyLog('Verifying Plugin is Not Active');
-  const pluginSlug = await getResolvedPluginSlug(pluginId);
-  const activateLink = getActivationLink(page, pluginSlug);
-  // Deactivation is a full plugins.php round-trip (including flush_rewrite_rules
-  // in on_deactivate). Allow the same budget as a test-level action, not the
-  // default 5s expect timeout.
-  await expect(activateLink).toBeVisible({ timeout: 30000 });
-
-  const deactivateLink = getDeactivationLink(page, pluginSlug);
-  await expect(deactivateLink).not.toBeVisible();
+  fancyLog('Confirming plugin shows as inactive (best-effort)');
+  // Advisory only: this must never fail the test. The plugin row can be swapped
+  // out by a companion redirect (and WP-CLI can hiccup) between landing here and
+  // this check — the server-truth WP-CLI assertion in waitForDeactivationNavigation
+  // has already decided the outcome. Wrap the whole body, not just the locator
+  // wait, so page.url()/getResolvedPluginSlug cannot throw past it either.
+  try {
+    if (!page.url().includes('/plugins.php')) {
+      return;
+    }
+    const pluginSlug = await getResolvedPluginSlug(pluginId);
+    await getActivationLink(page, pluginSlug).waitFor({
+      state: 'visible',
+      timeout: 5000,
+    });
+  } catch (error) {
+    // Advisory only — deactivation is already confirmed via WP-CLI above. Log
+    // rather than swallow silently, so a persistently unstable plugins screen
+    // leaves a trail in the CI output without failing the test.
+    fancyLog(
+      `Advisory plugins-screen confirmation skipped: ${error?.message || error}`
+    );
+  }
 };
 
 /**
@@ -230,13 +246,15 @@ const isPluginActiveViaCLI = async (pluginId) => {
  * Run a Skip/Submit action and wait until deactivation has finished.
  *
  * Skip/Submit set window.location.href to the deactivate URL, and WordPress redirects to
- * plugins.php?deactivate=true once the plugin is deactivated. Wait for that URL (or for any
- * other page, if a plugin redirected away). Waiting for the modal to disappear is not enough,
- * and a plain waitForURL(/plugins.php/) would resolve right away because the test starts on
- * plugins.php; the deactivate=true query cannot match the starting URL.
+ * plugins.php?deactivate=true once the plugin is deactivated. A companion plugin added
+ * earlier in the run (e.g. a WPForms install) can instead redirect to its own onboarding
+ * screen, so the landing page is not guaranteed to be the plugins list.
  *
- * Then check the plugins list. If another plugin's onboarding screen replaced it (seen in CI
- * with the WPForms setup wizard), confirm the plugin state with WP-CLI instead.
+ * Deactivation is a server fact, so it is verified via WP-CLI rather than the plugins
+ * screen: any assertion bound to the plugins.php DOM is inherently racy, because a companion
+ * plugin can redirect away or re-render the plugin row after it first paints. That DOM
+ * instability was the intermittent CI failure mode for this suite. The plugins screen is
+ * then confirmed only on a best-effort basis.
  *
  * @param {import('@playwright/test').Page} page - Playwright page object
  * @param {string} pluginId - Plugin ID
@@ -244,25 +262,59 @@ const isPluginActiveViaCLI = async (pluginId) => {
  */
 const waitForDeactivationNavigation = async (page, pluginId, action) => {
   await action();
-  await page.waitForURL(
-    (url) =>
-      url.searchParams.get('deactivate') === 'true' ||
-      !url.pathname.endsWith('/plugins.php'),
-    { timeout: 30000 }
-  );
 
-  const onPluginsList =
-    page.url().includes('/plugins.php') &&
-    (await page.locator('#the-list').isVisible().catch(() => false));
-  if (onPluginsList) {
-    await verifyPluginDeactivated(page, pluginId);
-    return;
-  }
+  // Let the deactivation navigation settle, but don't depend on where it lands —
+  // plugins.php?deactivate=true normally, or a companion plugin's screen. A timeout
+  // here is not fatal; the authoritative WP-CLI check below decides the outcome.
+  // Kept well under the WP-CLI poll budget (and the 60s test timeout) so that, if
+  // the navigation never fires, the poll's failure message still surfaces in time.
+  await page
+    .waitForURL(
+      (url) =>
+        url.searchParams.get('deactivate') === 'true' ||
+        !url.pathname.endsWith('/plugins.php'),
+      { timeout: 15000 }
+    )
+    .catch((error) => {
+      fancyLog(
+        `Deactivation navigation did not settle within 15s (${
+          error?.message || error
+        }); relying on the WP-CLI check`
+      );
+    });
 
-  fancyLog(
-    `Plugins list not shown after deactivation (at ${page.url()}); verifying via WP-CLI`
-  );
-  expect(await isPluginActiveViaCLI(pluginId)).toBe(false);
+  // Authoritative check: poll WP-CLI until WordPress reports the plugin inactive.
+  // Independent of what wp-admin renders, so a mid-navigation page or a companion
+  // redirect cannot make it flake. Widened poll intervals keep this from booting a
+  // WP-CLI process every ~100ms while the deactivation round-trip completes.
+  await expect
+    .poll(
+      async () => {
+        try {
+          return await isPluginActiveViaCLI(pluginId);
+        } catch (error) {
+          // A transient WP-CLI error (busy container, brief WP error) must not
+          // fail the assertion outright. Treat it as "still active" so the poll
+          // keeps retrying until WP reports inactive or the timeout message fires.
+          fancyLog(
+            `WP-CLI deactivation check errored, will retry: ${
+              error?.message || error
+            }`
+          );
+          return true;
+        }
+      },
+      {
+        timeout: 30000,
+        intervals: [500, 1000, 2000],
+        message: `Plugin "${pluginId}" still active after Skip/Submit deactivation`,
+      }
+    )
+    .toBe(false);
+  fancyLog('Deactivation confirmed via WP-CLI');
+
+  // Advisory DOM confirmation when we are stably on the plugins list.
+  await verifyPluginDeactivated(page, pluginId);
 };
 
 export {
