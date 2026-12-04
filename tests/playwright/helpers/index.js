@@ -97,8 +97,13 @@ const verifyPluginDeactivated = async (page, pluginId) => {
       state: 'visible',
       timeout: 5000,
     });
-  } catch {
-    // swallow — advisory confirmation only
+  } catch (error) {
+    // Advisory only — deactivation is already confirmed via WP-CLI above. Log
+    // rather than swallow silently, so a persistently unstable plugins screen
+    // leaves a trail in the CI output without failing the test.
+    fancyLog(
+      `Advisory plugins-screen confirmation skipped: ${error?.message || error}`
+    );
   }
 };
 
