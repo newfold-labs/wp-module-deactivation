@@ -53,7 +53,7 @@
     },
     "require-dev": {
         "newfold-labs/wp-php-standards": "^2.0",
-        "wp-cli/i18n-command": "^2.7",
+        "wp-cli/i18n-command": "^3.1",
         "johnpbloch/wordpress": "@stable",
         "lucatume/wp-browser": "*",
         "phpunit/phpcov": "*"
