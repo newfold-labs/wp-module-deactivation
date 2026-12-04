@@ -283,12 +283,30 @@ const waitForDeactivationNavigation = async (page, pluginId, action) => {
   // redirect cannot make it flake. Widened poll intervals keep this from booting a
   // WP-CLI process every ~100ms while the deactivation round-trip completes.
   await expect
-    .poll(() => isPluginActiveViaCLI(pluginId), {
-      timeout: 30000,
-      intervals: [500, 1000, 2000],
-      message: `Plugin "${pluginId}" still active after Skip/Submit deactivation`,
-    })
+    .poll(
+      async () => {
+        try {
+          return await isPluginActiveViaCLI(pluginId);
+        } catch (error) {
+          // A transient WP-CLI error (busy container, brief WP error) must not
+          // fail the assertion outright. Treat it as "still active" so the poll
+          // keeps retrying until WP reports inactive or the timeout message fires.
+          fancyLog(
+            `WP-CLI deactivation check errored, will retry: ${
+              error?.message || error
+            }`
+          );
+          return true;
+        }
+      },
+      {
+        timeout: 30000,
+        intervals: [500, 1000, 2000],
+        message: `Plugin "${pluginId}" still active after Skip/Submit deactivation`,
+      }
+    )
     .toBe(false);
+  fancyLog('Deactivation confirmed via WP-CLI');
 
   // Advisory DOM confirmation when we are stably on the plugins list.
   await verifyPluginDeactivated(page, pluginId);
