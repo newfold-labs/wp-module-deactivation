@@ -53,6 +53,20 @@ test.describe('Plugin Deactivation Survey', () => {
     });
   });
 
+  // Tests here deactivate the brand plugin and reactivate it at the end of the
+  // test body. A failed assertion skips that step, and beforeEach only recovers
+  // the next test in this file. Other modules' suites run afterwards on the same
+  // WordPress install, so leave the plugin active whatever happened; otherwise
+  // every later test gets "Sorry, you are not allowed to access this page."
+  test.afterAll(async () => {
+    try {
+      await activatePluginViaCLI(null, pluginId);
+      await clearInstallerQueues();
+    } catch (error) {
+      console.warn(`Could not reactivate ${pluginId} after deactivation tests: ${error.message}`);
+    }
+  });
+
   test('Modal opens and closes properly', async ({ page }) => {
     // Define selectors for better readability
     const modalContainer = '.nfd-deactivation-survey__container';
