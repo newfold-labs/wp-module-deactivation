@@ -6,17 +6,183 @@
  */
 import { expect } from '@playwright/test';
 import { createRequire } from 'module';
-import { join } from 'path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { dirname, join } from 'path';
+import { pathToFileURL } from 'url';
 // Resolve plugin directory from PLUGIN_DIR env var (set by playwright.config.mjs) or process.cwd()
 const pluginDir = process.env.PLUGIN_DIR || process.cwd();
-const requireFromPlugin = createRequire(join(pluginDir, 'package.json'));
-const pluginHelpers = requireFromPlugin('./tests/playwright/helpers/index.js');
-// destructure pluginHelpers
-let { auth, wordpress, newfold, a11y, utils } = pluginHelpers;
-// destructure wpCli from wordpress
+const pluginHelpersDir = join(pluginDir, 'tests/playwright/helpers');
+
+/**
+ * Brand plugins ship their Playwright helpers in one of two layouts:
+ * - `index.js` (wp-plugin-bluehost): loaded synchronously with require(), as before.
+ * - `index.mjs` only (wp-plugin-web, -vodien, -bigrock, -webhostbox): ES modules.
+ *   Playwright compiles this file to CommonJS, where top-level await is not
+ *   allowed, so these are loaded with import() on first use instead.
+ */
+const syncPluginHelpers = existsSync(join(pluginHelpersDir, 'index.js'))
+  ? createRequire(join(pluginDir, 'package.json'))('./tests/playwright/helpers/index.js')
+  : null;
+
+let pluginHelpersPromise = null;
+
+/**
+ * Copy the plugin helpers dir to a sibling dir and return the copy's index.mjs.
+ * Same depth as the original, so relative ('../x') and package imports resolve
+ * exactly as they do from the original. Files are only rewritten when changed.
+ *
+ * @returns {string}
+ */
+function createFreshPluginHelpersCopy() {
+  const copyDir = join(dirname(pluginHelpersDir), '.helpers-deactivation-esm');
+  mkdirSync(copyDir, { recursive: true });
+  for (const name of readdirSync(pluginHelpersDir)) {
+    const source = join(pluginHelpersDir, name);
+    if (!statSync(source).isFile()) {
+      continue;
+    }
+    const target = join(copyDir, name);
+    const content = readFileSync(source);
+    if (!existsSync(target) || !readFileSync(target).equals(content)) {
+      writeFileSync(target, content);
+    }
+  }
+  return join(copyDir, 'index.mjs');
+}
+
+/**
+ * Import the plugin's index.mjs helpers.
+ *
+ * Some plugins' global setup (e.g. wp-plugin-web) already loaded part of the
+ * helpers in Playwright's CommonJS form, and importing the same files as ES
+ * modules then fails ("./utils.mjs does not provide an export named 'default'").
+ * In that case import a copy at a path nothing has loaded yet. Same workaround
+ * as wp-module-onboarding's Playwright helpers.
+ */
+async function importPluginHelpers() {
+  try {
+    return await import(pathToFileURL(join(pluginHelpersDir, 'index.mjs')).href);
+  } catch (importError) {
+    try {
+      return await import(pathToFileURL(createFreshPluginHelpersCopy()).href);
+    } catch (copyError) {
+      copyError.message += `\n(direct import() also failed: ${importError.message})`;
+      throw copyError;
+    }
+  }
+}
+
+/**
+ * @returns {Promise<{auth: object, wordpress: object, newfold: object, a11y: object, utils: object}>}
+ */
+function loadPluginHelpers() {
+  if (syncPluginHelpers) {
+    return Promise.resolve(syncPluginHelpers);
+  }
+  if (!pluginHelpersPromise) {
+    pluginHelpersPromise = importPluginHelpers();
+  }
+  return pluginHelpersPromise;
+}
+
+/**
+ * The plugin's helper namespace (auth, wordpress, ...). With `index.mjs` it is a
+ * stand-in whose methods load the helpers on first call, so callers just await
+ * them as usual (e.g. `await auth.loginToWordPress(page)`).
+ *
+ * @param {string} name Namespace exported by the plugin helpers.
+ * @returns {object}
+ */
+function pluginNamespace(name) {
+  if (syncPluginHelpers) {
+    return syncPluginHelpers[name];
+  }
+  return new Proxy(
+    {},
+    {
+      get(_target, method) {
+        // Not a thenable; symbols (inspection) are not helper methods.
+        if (method === 'then' || typeof method === 'symbol') {
+          return undefined;
+        }
+        return async (...args) => {
+          const namespace = (await loadPluginHelpers())[name];
+          if (typeof namespace?.[method] !== 'function') {
+            throw new TypeError(`Plugin helpers have no ${name}.${String(method)}()`);
+          }
+          return namespace[method](...args);
+        };
+      },
+    }
+  );
+}
+
+const auth = pluginNamespace('auth');
+const wordpress = pluginNamespace('wordpress');
+const newfold = pluginNamespace('newfold');
+const a11y = pluginNamespace('a11y');
+const utils = pluginNamespace('utils');
 const { wpCli } = wordpress;
-const { fancyLog } = utils;
-const clearInstallerQueues = newfold.clearInstallerQueues;
+
+/**
+ * Log through the plugin's fancyLog. Callers do not await it, so with
+ * `index.mjs` a failed helper load falls back to console.log.
+ *
+ * @param {...any} args fancyLog arguments.
+ */
+const fancyLog = (...args) => {
+  if (syncPluginHelpers) {
+    syncPluginHelpers.utils.fancyLog(...args);
+    return;
+  }
+  loadPluginHelpers()
+    .then((helpers) => helpers.utils.fancyLog(...args))
+    .catch(() => console.log(args[0]));
+};
+
+/** wp_options holding wp-module-installer queues (matches wp-plugin-bluehost). */
+const INSTALLER_QUEUE_OPTIONS = [
+  'nfd_module_installer_plugin_install_queue',
+  'nfd_module_installer_plugin_activation_queue',
+  'nfd_module_installer_plugin_deactivation_queue',
+  'nfd_module_installer_plugin_uninstall_queue',
+  'nfd_module_installer_plugins_init_status',
+];
+
+/** wp-module-installer cron hooks (matches wp-plugin-bluehost). */
+const INSTALLER_CRON_HOOKS = [
+  'nfd_module_installer_plugin_install_cron',
+  'nfd_module_installer_plugin_activation_event',
+  'nfd_module_installer_plugin_deactivation_event',
+  'nfd_module_installer_plugin_uninstall_cron',
+  'nfd_module_installer_theme_install_cron',
+];
+
+/**
+ * Clear pending wp-module-installer work. Uses the plugin's own
+ * `newfold.clearInstallerQueues` where it exists; some brand plugins
+ * (e.g. wp-plugin-web) do not provide it, so fall back to the same cleanup.
+ * The PHP must not contain single quotes (it is wrapped in a single-quoted arg).
+ */
+async function clearInstallerQueues() {
+  const helpers = await loadPluginHelpers();
+  if (typeof helpers.newfold?.clearInstallerQueues === 'function') {
+    await helpers.newfold.clearInstallerQueues();
+    return;
+  }
+  const quoted = (names) => names.map((name) => `"${name}"`).join(', ');
+  const php = [
+    `foreach ( array( ${quoted(INSTALLER_QUEUE_OPTIONS)} ) as $o ) { delete_option( $o ); }`,
+    `foreach ( array( ${quoted(INSTALLER_CRON_HOOKS)} ) as $h ) { wp_clear_scheduled_hook( $h ); }`,
+  ].join(' ');
+  const result = await helpers.wordpress.wpCli(`eval '${php}' --skip-plugins --skip-themes`, {
+    failOnNonZeroExit: true,
+  });
+  // wpCli implementations that do not throw report failure as "Error: ..." or an exit code.
+  if ((typeof result === 'string' && result.startsWith('Error:')) || (typeof result === 'number' && result !== 0)) {
+    throw new Error(`clearInstallerQueues failed: ${result}`);
+  }
+}
 
 let cachedPluginSlug = null;
 let cachedPluginSlugForId = null;

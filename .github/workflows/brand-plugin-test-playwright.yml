@@ -51,3 +51,55 @@ jobs:
       plugin-branch: 'develop'
       artifact-name: 'wp-plugin-bluehost-develop'
     secrets: inherit
+
+  netsol:
+    name: Netsol Build and Test Playwright
+    needs: setup
+    permissions:
+      contents: read # Required so the callee workflow token can checkout the private plugin/module repositories.
+    uses: newfold-labs/workflows/.github/workflows/module-plugin-test-playwright.yml@main
+    with:
+      module-repo: ${{ github.repository }}
+      module-branch: ${{ needs.setup.outputs.branch }}
+      plugin-repo: 'newfold-labs/wp-plugin-web'
+    secrets: inherit
+
+  netsol-dev:
+    name: Netsol Dev Build and Test Playwright
+    needs: setup
+    permissions:
+      contents: read # Required so the callee workflow token can checkout the private plugin/module repositories.
+    uses: newfold-labs/workflows/.github/workflows/module-plugin-test-playwright.yml@main
+    with:
+      module-repo: ${{ github.repository }}
+      module-branch: ${{ needs.setup.outputs.branch }}
+      plugin-repo: 'newfold-labs/wp-plugin-web'
+      plugin-branch: 'develop'
+      artifact-name: 'wp-plugin-web-develop'
+    secrets: inherit
+
+  vodien:
+    name: Vodien Build and Test Playwright
+    needs: setup
+    permissions:
+      contents: read # Required so the callee workflow token can checkout the private plugin/module repositories.
+    uses: newfold-labs/workflows/.github/workflows/module-plugin-test-playwright.yml@main
+    with:
+      module-repo: ${{ github.repository }}
+      module-branch: ${{ needs.setup.outputs.branch }}
+      plugin-repo: 'newfold-labs/wp-plugin-vodien'
+    secrets: inherit
+
+  vodien-dev:
+    name: Vodien Dev Build and Test Playwright
+    needs: setup
+    permissions:
+      contents: read # Required so the callee workflow token can checkout the private plugin/module repositories.
+    uses: newfold-labs/workflows/.github/workflows/module-plugin-test-playwright.yml@main
+    with:
+      module-repo: ${{ github.repository }}
+      module-branch: ${{ needs.setup.outputs.branch }}
+      plugin-repo: 'newfold-labs/wp-plugin-vodien'
+      plugin-branch: 'develop'
+      artifact-name: 'wp-plugin-vodien-develop'
+    secrets: inherit
